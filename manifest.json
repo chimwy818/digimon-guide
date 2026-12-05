@@ -1,0 +1,16 @@
+{
+  "name": "數碼暴龍超代彩機 · 互動養成導航",
+  "short_name": "數碼養成",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#fff8e4",
+  "theme_color": "#f5a623",
+  "icons": [
+    {
+      "src": "icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

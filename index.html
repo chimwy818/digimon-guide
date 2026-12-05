@@ -3,7 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>超代彩機 · 互動養成導航</title>
+  <title>數碼養成 · 超代彩機導航</title>
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="數碼養成" />
+  <meta name="theme-color" content="#f5a623" />
+  <link rel="icon" type="image/png" href="icon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icon.png" />
+  <link rel="manifest" href="manifest.json" />
   <style>
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
@@ -16,7 +23,7 @@
       line-height: 1.45;
       -webkit-font-smoothing: antialiased;
     }
-    .app-wrap { max-width: 760px; margin: 0 auto; padding: 12px 12px 32px; }
+    .app-wrap { max-width: 760px; margin: 0 auto; padding: 12px 12px 36px; }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
@@ -41,7 +48,6 @@
     .btn-sm { padding: 5px 9px; font-size: 12px; border-radius: 8px; }
     .btn-full { width: 100%; padding: 12px 16px; font-size: 14px; border-radius: 12px; }
 
-    /* Crisp LCD-like pad so dark pixel outlines stay super readable in both light & dark mode */
     .sprite-pad {
       display: inline-flex; align-items: center; justify-content: center;
       background: #f4f6f8;
@@ -139,7 +145,7 @@
     }
     @media (min-width: 560px) { .modal-bg { align-items: center; } }
     .modal-sheet {
-      width: 100%; max-width: 480px; max-height: 82vh; overflow-y: auto;
+      width: 100%; max-width: 480px; max-height: 84vh; overflow-y: auto;
       background: var(--card); border: 1px solid var(--border); border-radius: 16px;
       padding: 16px; display: flex; flex-direction: column; gap: 12px;
     }
@@ -198,7 +204,6 @@
       V4: "風之守衛", V5: "鋼之帝國", V6: "西遊戰士", V7: "東方勇士"
     };
 
-    // Power bonus table from sheet 01_controls (indexed by stage 0..6)
     const FULL_STR_BONUS = [0, 0, 5, 8, 15, 20, 20];
     const TRAITED_BONUS  = [0, 0, 5, 8, 15, 20, 20];
     const SHAKE_EGG_BONUS = 10;
@@ -238,6 +243,8 @@
 
     const DB = {};
     const STAGES = {};
+    const UNLOCK_ONLY = {}; // vid -> Set of monIdx reachable ONLY after unlocking Dex 6/7
+
     (function hydrate() {
       const rawDb = BUNDLE.db || {};
       const rawSt = BUNDLE.st || {};
@@ -286,20 +293,39 @@
             num: idx + 1,
             bg: st[0] || "",
             rounds: st[1].map(rd => ({
-              attr: rd[0],
-              attrZh: ATTR_ZH[rd[0]] || rd[0],
-              power: rd[1],
-              shots: rd[2] || "11111",
-              debuff: rd[3] || 0,
+              attr: rd[0], attrZh: ATTR_ZH[rd[0]] || rd[0],
+              power: rd[1], shots: rd[2] || "11111", debuff: rd[3] || 0,
               sprite: SPRITE_URLS[rd[4]] || ""
             }))
           }));
+        }
+        // Precompute unlock-exclusive Digimon indices for this version
+        if (raw.ud) {
+          const reach = (unl) => {
+            const vis = new Set([0]);
+            let ch = true;
+            while (ch) {
+              ch = false;
+              for (const i of [...vis]) {
+                for (const e of mons[i].evos) {
+                  if (e.unlock === "before" && unl) continue;
+                  if (e.unlock === "after" && !unl) continue;
+                  if (!vis.has(e.targetIdx)) { vis.add(e.targetIdx); ch = true; }
+                }
+              }
+            }
+            return vis;
+          };
+          const r0 = reach(false), r1 = reach(true);
+          UNLOCK_ONLY[vid] = new Set([...r1].filter(i => !r0.has(i)));
+        } else {
+          UNLOCK_ONLY[vid] = new Set();
         }
       }
     })();
 
     // =========================================================================
-    // 2. QUEST BATTLE & RECOMMENDATION ENGINE (Exact Pendulum COLOR Formula)
+    // 2. QUEST BATTLE & RECOMMENDATION ENGINE
     // =========================================================================
     function attrAdvantage(myAttr, enAttr) {
       if (myAttr === "Va" && enAttr === "Vi") return 10;
@@ -322,17 +348,11 @@
 
     function calcRoundOutcome(myPower, myAttr, rd) {
       const adv = attrAdvantage(myAttr, rd.attr);
-      const rawMyHit = Math.floor((myPower * 100) / (myPower + rd.power)) + adv - rd.debuff;
-      const myHit = Math.max(1, Math.min(99, rawMyHit));
-      const rawEnHit = Math.floor((rd.power * 100) / (myPower + rd.power)) - adv;
-      const enHit = Math.max(1, Math.min(99, rawEnHit));
-
-      // Enemy shots average per turn (e.g. "11222" -> 1.6); assume player lands strong/MEGAHIT ~1.85 shots/turn
+      const myHit = Math.max(1, Math.min(99, Math.floor((myPower * 100) / (myPower + rd.power)) + adv - rd.debuff));
+      const enHit = Math.max(1, Math.min(99, Math.floor((rd.power * 100) / (myPower + rd.power)) - adv));
       const enShots = rd.shots.split("").reduce((s, ch) => s + (parseInt(ch, 10) || 1), 0) / Math.max(1, rd.shots.length);
-      const myShots = 1.85;
-      const myExp = myHit * myShots;
+      const myExp = myHit * 1.85;
       const enExp = enHit * enShots;
-      // Smooth analytical win probability over 5-turn match
       const ratio = myExp / Math.max(1, myExp + enExp);
       const winProb = Math.max(0.02, Math.min(0.99, 1 / (1 + Math.exp(-8.5 * (ratio - 0.5)))));
       return { myHit, enHit, adv, winProb };
@@ -344,7 +364,6 @@
       if (!mon || mon.stage < 2 || !list.length) {
         return { canBattle: false, myPower: 0, stages: [], bestFarm: null, safeMax: null, stretchMax: null };
       }
-
       const evaluated = list.map(st => {
         const rounds = st.rounds.map(rd => ({ ...rd, ...calcRoundOutcome(myPower, mon.attr, rd) }));
         const avgHit = Math.round(rounds.reduce((s, r) => s + r.myHit, 0) / 3);
@@ -357,25 +376,20 @@
         else { tier = "難度高"; tierCls = "st-err"; }
         return { ...st, rounds, avgHit, avgWin, clearProb, tier, tierCls };
       });
-
-      // Best stage to farm 15 battles / 80%+ win rate: highest avgWin, tie-break highest avgHit, tie-break earliest stage
       const bestFarm = [...evaluated].sort((a, b) => (b.avgWin - a.avgWin) || (b.avgHit - a.avgHit) || (a.num - b.num))[0];
-
-      // Highest stage with solid clear rate (>= 55%) and stretch stage (30-54%)
       const safeStages = evaluated.filter(s => s.clearProb >= 55);
       const safeMax = safeStages.length ? safeStages[safeStages.length - 1] : null;
       const stretchStages = evaluated.filter(s => s.clearProb >= 28 && (!safeMax || s.num > safeMax.num));
       const stretchMax = stretchStages.length ? stretchStages[stretchStages.length - 1] : null;
-
       return { canBattle: true, myPower, stages: evaluated, bestFarm, safeMax, stretchMax };
     }
 
     // =========================================================================
     // 3. STATE & PERSISTENCE
     // =========================================================================
-    const STORAGE_KEY = "digimon_penc_mobile_v3";
+    const STORAGE_KEY = "digimon_penc_mobile_v4";
     function loadState() {
-      try { const s = localStorage.getItem(STORAGE_KEY); return s ? JSON.parse(s) : null; } catch (_) { return null; }
+      try { const s = localStorage.getItem(STORAGE_KEY) || localStorage.getItem("digimon_penc_mobile_v3"); return s ? JSON.parse(s) : null; } catch (_) { return null; }
     }
     const saved = loadState();
     const state = {
@@ -385,17 +399,18 @@
       prevView: "picker",
       pickerVid: (saved && saved.pickerVid) || "V5",
       search: "",
-      stageFilter: "all",
+      stageFilter: "all", // "all" | "unlock" | "top" | "4" | "low"
       activePlan: (saved && saved.activePlan) || null,
       slots: (saved && Array.isArray(saved.slots)) ? saved.slots : [],
       quest: {
         vid: (saved && saved.pickerVid) || "V5",
-        monIdx: null, // null = auto use current raising digimon
+        monIdx: null,
         fullStr: true,
         shakeEgg: false,
         traited: false
       },
-      modal: null // null | "tips" | "startPicker" | "routes" | "questMonPicker"
+      detourFromIdx: null, // monIdx when choosing new target after wrong evo
+      modal: null // null | "tips" | "startPicker" | "routes" | "questMonPicker" | "detour" | "detourTargets"
     };
 
     function persist() {
@@ -466,7 +481,7 @@
     }
 
     // =========================================================================
-    // 4. ROUTE FINDER & JOGRESS ENGINE
+    // 4. ROUTE FINDER & JOGRESS ENGINE (Diversified + Detour Support)
     // =========================================================================
     function analyzeJogress(vid, evo) {
       const others = getOtherDevices(vid);
@@ -524,7 +539,7 @@
       if (startIdx === targetIdx) return [{ steps: [], unlockActive }];
       const results = [];
       function dfs(curr, visited, steps) {
-        if (results.length >= 80) return;
+        if (results.length >= 160) return;
         for (const evo of ver.mons[curr].evos) {
           if (evo.unlock === "before" && unlockActive) continue;
           if (evo.unlock === "after" && !unlockActive) continue;
@@ -552,9 +567,10 @@
         if (raw.length > 0) needsUnlock = true;
       }
       const scored = raw.map(r => {
-        let jog = 0, miss = 0, care0 = 0, bat = 0, qst = 0, hrs = 0;
+        let jog = 0, miss = 0, care0 = 0, bat = 0, qst = 0, hrs = 0, usesUnlockEdge = false;
         for (const st of r.steps) {
           const e = st.evo;
+          if (e.unlock === "after") usesUnlockEdge = true;
           if (e.type === "jogress") {
             jog++;
             if (!analyzeJogress(vid, e).feasible) miss++;
@@ -567,19 +583,51 @@
         }
         const score = miss * 10000 + (needsUnlock ? 5000 : 0) + jog * (getTotalDevices() >= 2 ? 120 : 300) + qst * 40 + care0 * 25 + bat * 10 + r.steps.length * 5 + hrs * 0.1;
         const tag = qst > 0 ? "關卡 F 通關" : jog === 0 ? "純單線免合體" : miss > 0 ? "需跨版聯機" : (getTotalDevices() >= 2 ? "雙機聯機合體" : "單機備份合體");
-        return { ...r, needsUnlock, jog, miss, qst, hrs: Math.round(hrs), score, tag };
+        return { ...r, needsUnlock, usesUnlockEdge, jog, miss, qst, hrs: Math.round(hrs), score, tag };
       }).sort((a, b) => a.score - b.score);
 
-      const picked = [], seen = new Set();
+      // Diversify routes: first take best route per distinct direct-parent / rookie branch, then fill up to 10
+      const picked = [], seenSig = new Set(), seenBranch = new Set();
       for (const r of scored) {
         const sig = r.steps.map(s => `${s.fromIdx}>${s.evo.type}>${s.toIdx}`).join("|");
-        if (!seen.has(sig)) { seen.add(sig); picked.push(r); }
-        if (picked.length >= 6) break;
+        if (seenSig.has(sig)) continue;
+        const branchKey = r.steps.length >= 2
+          ? `${r.steps[Math.min(2, r.steps.length - 1)].fromIdx}_${r.steps[r.steps.length - 1].fromIdx}_${r.steps[r.steps.length - 1].evo.type}`
+          : sig;
+        if (!seenBranch.has(branchKey)) {
+          seenBranch.add(branchKey);
+          seenSig.add(sig);
+          picked.push(r);
+        }
+        if (picked.length >= 10) break;
+      }
+      if (picked.length < 10) {
+        for (const r of scored) {
+          const sig = r.steps.map(s => `${s.fromIdx}>${s.evo.type}>${s.toIdx}`).join("|");
+          if (!seenSig.has(sig)) { seenSig.add(sig); picked.push(r); }
+          if (picked.length >= 10) break;
+        }
       }
       return picked;
     }
 
+    // All Digimon reachable from a given starting monIdx (for wrong-evo detour!)
+    function getReachableTargets(vid, fromIdx) {
+      const ver = DB[vid];
+      if (!ver) return [];
+      const results = [];
+      for (const m of ver.mons) {
+        if (m.idx === fromIdx || m.stage <= ver.mons[fromIdx].stage) continue;
+        const rs = getBestRoutes(vid, m.idx, fromIdx);
+        if (rs.length > 0) {
+          results.push({ mon: m, best: rs[0] });
+        }
+      }
+      return results.sort((a, b) => b.mon.stage - a.mon.stage || a.best.score - b.best.score);
+    }
+
     function getTileBadge(vid, idx) {
+      const isUnlOnly = UNLOCK_ONLY[vid] && UNLOCK_ONLY[vid].has(idx);
       const routes = getBestRoutes(vid, idx, 0);
       if (!routes.length) return { txt: "不可達", cls: "st-err" };
       const b = routes[0];
@@ -588,7 +636,8 @@
         b.steps.forEach(s => { if (s.evo.type === "jogress") analyzeJogress(vid, s.evo).missingVersions.forEach(v => ms.add(v)); });
         return { txt: `缺${[...ms].join("/")}`, cls: "st-err" };
       }
-      if (b.needsUnlock) return { txt: `需解鎖`, cls: "st-warn" };
+      if (b.needsUnlock) return { txt: `🔒需解鎖`, cls: "st-warn" };
+      if (isUnlOnly) return { txt: b.jog > 0 ? "🔓合體" : "🔓解鎖線", cls: "st-ok" };
       if (b.jog > 0) return { txt: "合體", cls: "st-info" };
       if (b.qst > 0) return { txt: "關卡F", cls: "st-info" };
       return { txt: "直達", cls: "st-ok" };
@@ -625,7 +674,43 @@
         vid, targetIdx, startIdx, routeIdx: 0, activeStep: 0, trackers: {}, partnerSub: {}
       };
       state.view = "guide";
+      state.modal = null;
       persist(); render();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    function switchAfterWrongEvo(actualMonIdx) {
+      if (!state.activePlan) return;
+      const vid = state.activePlan.vid;
+      const origTarget = state.activePlan.targetIdx;
+      const canReachOrig = getBestRoutes(vid, origTarget, actualMonIdx);
+      if (canReachOrig.length > 0) {
+        // Still reachable! Seamlessly reroute from actualMonIdx to origTarget
+        state.activePlan.startIdx = actualMonIdx;
+        state.activePlan.routeIdx = 0;
+        state.activePlan.activeStep = 0;
+        state.activePlan.trackers = {};
+        state.activePlan.partnerSub = {};
+        state.modal = null;
+        syncSlot(); persist(); render();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      } else {
+        // Show all targets still reachable from this accidental Digimon!
+        state.detourFromIdx = actualMonIdx;
+        state.modal = "detourTargets";
+        render();
+      }
+    }
+    function pickDetourTarget(newTargetIdx) {
+      if (!state.activePlan || state.detourFromIdx == null) return;
+      state.activePlan.startIdx = state.detourFromIdx;
+      state.activePlan.targetIdx = newTargetIdx;
+      state.activePlan.routeIdx = 0;
+      state.activePlan.activeStep = 0;
+      state.activePlan.trackers = {};
+      state.activePlan.partnerSub = {};
+      state.detourFromIdx = null;
+      state.modal = null;
+      syncSlot(); persist(); render();
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
     function getTr(stepIdx) {
@@ -711,11 +796,14 @@
       else if (state.view === "devices") backBtn = `<button class="btn btn-sec btn-sm" onclick="state.view=state.activePlan?'guide':'picker'; render();">← 返回</button>`;
       else if (state.view === "quest") backBtn = `<button class="btn btn-sec btn-sm" onclick="toggleQuestView();">← 返回</button>`;
 
+      const agumonSprite = (DB.V0 && DB.V0.byName["亞古獸"]) ? DB.V0.byName["亞古獸"].sprite : "";
+
       return `
         <header style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:10px;">
           <div style="display:flex;align-items:center;gap:6px;min-width:0;">
             ${backBtn}
-            <h1 style="margin:0;font-size:15px;font-weight:800;" class="truncate">超代彩機養成</h1>
+            ${!backBtn && agumonSprite ? spriteEl(agumonSprite, 28, "亞古獸") : ""}
+            <h1 style="margin:0;font-size:15px;font-weight:800;" class="truncate">數碼養成</h1>
           </div>
           <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
             <button class="btn ${state.view === "quest" ? "btn-primary" : "btn-sec"} btn-sm" onclick="toggleQuestView();">⚔️ 副本</button>
@@ -797,10 +885,15 @@
       const owned = getOwnedList();
       if (!owned.includes(state.pickerVid)) state.pickerVid = owned[0];
       const ver = DB[state.pickerVid];
+      const unl = isUnlocked(state.pickerVid);
+      const unlSet = UNLOCK_ONLY[state.pickerVid] || new Set();
       const q = state.search.trim().toLowerCase();
 
+      if (state.stageFilter === "unlock" && !ver.unlockDex) state.stageFilter = "all";
+
       let list = ver.mons.filter(m => m.stage >= 2 || q.length > 0);
-      if (state.stageFilter === "top") list = list.filter(m => m.stage >= 5);
+      if (state.stageFilter === "unlock") list = list.filter(m => unlSet.has(m.idx));
+      else if (state.stageFilter === "top") list = list.filter(m => m.stage >= 5);
       else if (state.stageFilter === "4") list = list.filter(m => m.stage === 4);
       else if (state.stageFilter === "low") list = list.filter(m => m.stage === 2 || m.stage === 3);
       if (q) list = list.filter(m => m.name.toLowerCase().includes(q) || m.jp.toLowerCase().includes(q) || String(m.dex) === q);
@@ -816,7 +909,28 @@
         </div>
       ` : "";
 
-      const filters = [["all", "全部"], ["top", "究極/超究極"], ["4", "完全體"], ["low", "成熟/成長"]];
+      // Prominent, impossible-to-miss Dex 6/7 unlock switch bar for V0-V5
+      const unlockNames = [...unlSet].slice(0, 2).map(i => ver.mons[i].name).join(" / ");
+      const unlockSwitchBar = ver.unlockDex ? `
+        <div class="card" style="padding:8px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;${unl ? "border-color:var(--success);" : "border-color:var(--warning);"}">
+          <div style="font-size:12px;min-width:0;">
+            <div style="font-weight:700;">${unl ? `🔓 圖鑑 ${ver.unlockDex} 隱藏路線已開啟` : `🔒 圖鑑 ${ver.unlockDex} 隱藏路線未解鎖`}</div>
+            <div class="muted truncate" style="font-size:12px;">${unl ? `已顯示 ${unlockNames} 等進化路線` : `已解鎖？點右邊開啟 ${unlockNames} 等路線`}</div>
+          </div>
+          <button class="btn btn-sm ${unl ? "st-ok" : "btn-primary"}" style="flex-shrink:0;" onclick="toggleUnlock('${state.pickerVid}')">
+            ${unl ? "已解鎖 ✓" : "切換已解鎖"}
+          </button>
+        </div>
+      ` : "";
+
+      const filters = [
+        ["all", "全部"],
+        ...(ver.unlockDex ? [["unlock", `🔓 解鎖線(${unlSet.size})`]] : []),
+        ["top", "究極/超究極"],
+        ["4", "完全體"],
+        ["low", "成熟/成長"]
+      ];
+
       const tiles = list.map(m => {
         const b = getTileBadge(state.pickerVid, m.idx);
         return `
@@ -834,21 +948,17 @@
       }).join("");
 
       return `
-        <section style="display:flex;flex-direction:column;gap:10px;">
+        <section style="display:flex;flex-direction:column;gap:9px;">
           ${verTabs}
+          ${unlockSwitchBar}
           <div style="position:relative;">
-            <input id="search-input" class="input-box" value="${esc(state.search)}" oninput="state.search=this.value; renderKeepFocus();" placeholder="🔍 搵數碼獸名（例：奧米加、混沌龍、暴龍）..." />
+            <input id="search-input" class="input-box" value="${esc(state.search)}" oninput="state.search=this.value; renderKeepFocus();" placeholder="🔍 搵數碼獸名（例：突擊龍、奧米加、混沌龍）..." />
             ${state.search ? `<button onclick="state.search=''; render();" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);border:none;background:none;color:var(--muted-foreground);cursor:pointer;font-size:14px;">✕</button>` : ""}
           </div>
           <div class="h-scroll">
             ${filters.map(([k, lbl]) => `
               <button class="btn btn-sm ${state.stageFilter === k ? "btn-primary" : "btn-sec"}" onclick="state.stageFilter='${k}'; render();">${lbl}</button>
             `).join("")}
-            ${ver.unlockDex ? `
-              <button class="pill ${isUnlocked(state.pickerVid) ? "st-ok" : "st-warn"}" style="margin-left:auto;border:none;cursor:pointer;padding:5px 9px;" onclick="toggleUnlock('${state.pickerVid}')">
-                ${isUnlocked(state.pickerVid) ? `🔓 已解鎖圖鑑${ver.unlockDex}` : `🔒 未解鎖圖鑑${ver.unlockDex}`}
-              </button>
-            ` : ""}
           </div>
           ${list.length ? `<div class="grid-mons">${tiles}</div>` : `<div class="muted" style="text-align:center;padding:28px 0;">搵唔到符合嘅數碼獸</div>`}
         </section>
@@ -918,15 +1028,16 @@
       const routes = getBestRoutes(plan.vid, plan.targetIdx, plan.startIdx || 0);
       const route = routes[plan.routeIdx] || routes[0];
       const isSaved = state.slots.some(s => s.id === plan.id);
+      const unl = isUnlocked(plan.vid);
 
       if (!route) {
         return `
           <div class="card" style="padding:20px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px;">
             ${spriteEl(target, 60)}
             <div style="font-weight:800;">由「${esc(startMon.name)}」去唔到「${esc(target.name)}」</div>
-            <div style="display:flex;gap:8px;">
-              <button class="btn btn-primary" onclick="state.activePlan.startIdx=0; state.activePlan.activeStep=0; persist(); render();">改由新蛋開始</button>
-              <button class="btn btn-sec" onclick="state.view='picker'; render();">換目標</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+              <button class="btn btn-primary" onclick="state.detourFromIdx=${startMon.idx}; state.modal='detourTargets'; render();">睇 ${esc(startMon.name)} 仲可以養咩獸 →</button>
+              <button class="btn btn-sec" onclick="state.activePlan.startIdx=0; state.activePlan.activeStep=0; persist(); render();">改由新蛋開始</button>
             </div>
           </div>
         `;
@@ -956,7 +1067,7 @@
           <div style="font-size:12px;">
             <strong>🔓 需先解鎖圖鑑 ${ver.unlockDex}</strong>：與任何不同版本彩色超代連線對戰 1 場即可永久解鎖。
           </div>
-          <button class="btn btn-sec btn-sm" onclick="toggleUnlock('${plan.vid}')">已解鎖 ✓</button>
+          <button class="btn btn-sec btn-sm" onclick="toggleUnlock('${plan.vid}')">我已解鎖 ✓</button>
         </div>
       ` : "";
 
@@ -1131,19 +1242,30 @@
           `);
         }
 
-        const unlNow = isUnlocked(plan.vid) || route.needsUnlock;
+        // Sibling evolutions (clickable to immediately switch if wrong evo happened!)
+        const unlNow = unl || route.needsUnlock;
         const sibs = from.evos.filter(e => e.targetIdx !== st.toIdx && e.type === "normal" && !(e.unlock === "before" && unlNow) && !(e.unlock === "after" && !unlNow));
+        const hasOtherBranches = from.evos.some(e => e.targetIdx !== st.toIdx);
         const sibBlock = sibs.length ? `
           <details style="font-size:12px;" class="muted">
-            <summary>⚠️ 避免養歪：睇 ${esc(from.name)} 其他進化條件 (${sibs.length}) ▾</summary>
-            <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;">
+            <summary>⚠️ 避免養歪：睇 ${esc(from.name)} 其他進化分歧 (${sibs.length}) ▾</summary>
+            <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
               ${sibs.map(se => {
                 const sm = ver.mons[se.targetIdx];
                 const cs = [];
                 if (se.care) cs.push(`照顧${se.care}`);
                 if (se.effort) cs.push(`努力${se.effort}`);
                 if (se.battle) cs.push(`戰${se.battle}`);
-                return `<div style="display:flex;align-items:center;gap:6px;">${spriteEl(sm, 24)}<strong>${esc(sm.name)}</strong><span>${cs.join(" · ")}</span></div>`;
+                return `
+                  <div onclick="switchAfterWrongEvo(${sm.idx})" style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 7px;border-radius:8px;border:1px solid var(--card-border);cursor:pointer;">
+                    <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                      ${spriteEl(sm, 26)}
+                      <strong style="color:var(--foreground);">${se.unlock === "after" ? "🔓" : ""}${esc(sm.name)}</strong>
+                      <span class="truncate">${cs.join(" · ")}</span>
+                    </div>
+                    <span style="color:var(--primary);font-weight:600;flex-shrink:0;">變咗佢 →</span>
+                  </div>
+                `;
               }).join("")}
             </div>
           </details>
@@ -1171,9 +1293,16 @@
             <div style="display:flex;flex-direction:column;gap:8px;">${rows.join("")}</div>
             ${sibBlock}
 
-            <button class="btn btn-primary btn-full" onclick="completeStep(${sIdx}, ${totalSteps})">
-              ✅ 已進化成 ${esc(to.name)}！下一步 →
-            </button>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <button class="btn btn-primary btn-full" onclick="completeStep(${sIdx}, ${totalSteps})">
+                ✅ 已進化成 ${esc(to.name)}！下一步 →
+              </button>
+              ${hasOtherBranches ? `
+                <button class="btn btn-sec btn-full" style="padding:9px 12px;font-size:13px;" onclick="state.modal='detour'; render();">
+                  😅 養歪咗？變咗其他獸 → 即刻幫我轉路線
+                </button>
+              ` : ""}
+            </div>
           </div>
         `;
       }
@@ -1201,11 +1330,14 @@
                 ${spriteEl(target, 40)}
                 <div style="min-width:0;">
                   <div style="font-weight:800;font-size:14px;" class="truncate">🎯 ${esc(target.name)}</div>
-                  <div class="muted" style="font-size:12px;">${ver.id} ${ver.shortZh} · ${route.tag}</div>
+                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:1px;">
+                    <span class="muted" style="font-size:12px;">${ver.id} · ${route.tag}</span>
+                    ${ver.unlockDex ? `<button class="pill ${unl ? "st-ok" : "st-warn"}" style="border:none;cursor:pointer;padding:1px 6px;" onclick="toggleUnlock('${plan.vid}')">${unl ? `🔓圖鑑${ver.unlockDex}` : `🔒未解鎖`}</button>` : ""}
+                  </div>
                 </div>
               </div>
               <div style="display:flex;gap:5px;flex-shrink:0;">
-                ${routes.length > 1 ? `<button class="btn btn-sec btn-sm" onclick="state.modal='routes'; render();">🔀 路線</button>` : ""}
+                ${routes.length > 1 ? `<button class="btn btn-sec btn-sm" onclick="state.modal='routes'; render();">🔀 路線(${routes.length})</button>` : ""}
                 <button class="btn btn-sec btn-sm" onclick="state.modal='startPicker'; render();">🥚 起點</button>
                 <button class="btn ${isSaved ? "st-ok" : "btn-sec"} btn-sm" onclick="saveSlot()">${isSaved ? "📌已存" : "📌存檔"}</button>
               </div>
@@ -1223,7 +1355,7 @@
     }
 
     // =========================================================================
-    // 7. QUEST STAGES 1-10 VIEW (Enemy Sprites + Best Farm + Highest Challenge)
+    // 7. QUEST STAGES 1-10 VIEW
     // =========================================================================
     function renderQuestView() {
       const owned = getOwnedList();
@@ -1249,18 +1381,15 @@
         </div>
       ` : "";
 
-      // Recommendation summary cards
       let recHtml = "";
       if (!qEval.canBattle) {
         recHtml = `
           <div class="card" style="padding:12px;border-color:var(--warning);font-size:12px;">
-            🐣 <strong>${esc(mon.name)}（${mon.stageName}）</strong>暫時唔可以出戰！請按上方「換獸」預覽成長期以上，或者等佢進化後再打副本。
+            🐣 <strong>${esc(mon.name)}（${mon.stageName}）</strong>暫時唔可以出戰！請按上方「換我方獸」預覽成長期以上，或者等佢進化後再打副本。
           </div>
         `;
       } else {
-        const bf = qEval.bestFarm;
-        const sm = qEval.safeMax;
-        const stx = qEval.stretchMax;
+        const bf = qEval.bestFarm, sm = qEval.safeMax, stx = qEval.stretchMax;
         recHtml = `
           <div class="grid-2">
             <div class="card" style="padding:11px 12px;border-color:var(--success);display:flex;flex-direction:column;gap:4px;">
@@ -1280,8 +1409,7 @@
         `;
       }
 
-      // Stage 1-10 Cards
-      const stagesList = (qEval.canBattle ? qEval.stages : rawStages).map((st, idx) => {
+      const stagesList = (qEval.canBattle ? qEval.stages : rawStages).map(st => {
         const isBestFarm = qEval.bestFarm && qEval.bestFarm.num === st.num;
         const isSafeMax = qEval.safeMax && qEval.safeMax.num === st.num;
         const borderStyle = isBestFarm ? "border-color:var(--success);" : isSafeMax ? "border-color:var(--primary);" : "";
@@ -1330,7 +1458,6 @@
       return `
         <section style="display:flex;flex-direction:column;gap:10px;">
           ${verTabs}
-
           <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:10px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
               <div style="display:flex;align-items:center;gap:10px;min-width:0;">
@@ -1347,7 +1474,6 @@
               </div>
               <button class="btn btn-sec btn-sm" onclick="state.modal='questMonPicker'; render();">換我方獸 ▾</button>
             </div>
-
             ${mon.stage >= 2 ? `
               <div class="h-scroll" style="padding-top:6px;border-top:1px solid var(--card-border);">
                 <span class="muted" style="font-size:12px;flex-shrink:0;">強度加成：</span>
@@ -1357,20 +1483,135 @@
               </div>
             ` : ""}
           </div>
-
           ${recHtml}
-
           <div style="font-size:13px;font-weight:800;margin-top:2px;">${ver.id} ${ver.shortZh} · 單機副本第 1–10 關敵人表</div>
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            ${stagesList}
-          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;">${stagesList}</div>
         </section>
       `;
     }
 
+    // =========================================================================
+    // 8. MODALS (Including Wrong-Evo Detour & Rerouting!)
+    // =========================================================================
     function renderModal() {
       const root = document.getElementById("modal-root");
       if (!state.modal) { root.innerHTML = ""; return; }
+
+      if (state.modal === "detour" && state.activePlan) {
+        const plan = state.activePlan;
+        const ver = DB[plan.vid];
+        const target = ver.mons[plan.targetIdx];
+        const routes = getBestRoutes(plan.vid, plan.targetIdx, plan.startIdx || 0);
+        const route = routes[plan.routeIdx] || routes[0];
+        const st = route && route.steps[plan.activeStep];
+        const from = st ? ver.mons[st.fromIdx] : ver.mons[plan.startIdx || 0];
+        const expectedIdx = st ? st.toIdx : -1;
+
+        // Collect all unique evolutions from `from` (excluding expectedIdx first)
+        const seen = new Set([expectedIdx]);
+        const otherEvos = [];
+        for (const e of from.evos) {
+          if (!seen.has(e.targetIdx)) {
+            seen.add(e.targetIdx);
+            otherEvos.push(ver.mons[e.targetIdx]);
+          }
+        }
+        const allOtherMons = ver.mons.filter(m => m.stage >= 1 && m.idx !== from.idx && !seen.has(m.idx));
+
+        const buildDetourTile = (m) => {
+          const toOrig = getBestRoutes(plan.vid, plan.targetIdx, m.idx);
+          const reachCnt = getReachableTargets(plan.vid, m.idx).length;
+          const status = toOrig.length > 0
+            ? `<span class="pill st-ok">仲去到原目標(${toOrig[0].steps.length}步)</span>`
+            : reachCnt > 0
+              ? `<span class="pill st-warn">轉養其他(${reachCnt}隻)</span>`
+              : `<span class="pill attr-Fr">最終形態</span>`;
+          return `
+            <button onclick="switchAfterWrongEvo(${m.idx})" class="card" style="padding:9px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;text-align:left;width:100%;">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                ${spriteEl(m, 40)}
+                <div style="min-width:0;">
+                  <div style="font-weight:800;font-size:13px;" class="truncate">${esc(m.name)}</div>
+                  <div class="muted" style="font-size:12px;">${m.stageName} · ${m.attrZh}</div>
+                </div>
+              </div>
+              ${status}
+            </button>
+          `;
+        };
+
+        root.innerHTML = `
+          <div class="modal-bg" onclick="state.modal=null; render();">
+            <div class="modal-sheet" onclick="event.stopPropagation()">
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <div>
+                  <strong style="font-size:15px;">😅 養歪咗？實際進化成邊隻？</strong>
+                  <div class="muted" style="font-size:12px;">揀你而家部機顯示嗰隻，即刻幫你接駁返路線或轉新目標！</div>
+                </div>
+                <button class="btn btn-sec btn-sm" onclick="state.modal=null; render();">✕</button>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:7px;">
+                ${otherEvos.map(buildDetourTile).join("")}
+              </div>
+              <details style="font-size:12px;" class="muted">
+                <summary>搵唔到上面嗰啲？展開 ${ver.id} 全部數碼獸 ▾</summary>
+                <div class="grid-mons" style="margin-top:8px;">
+                  ${allOtherMons.map(m => `
+                    <button class="mon-tile" onclick="switchAfterWrongEvo(${m.idx})">
+                      ${spriteEl(m, 36)}
+                      <div style="font-size:12px;font-weight:700;width:100%;" class="truncate">${esc(m.name)}</div>
+                    </button>
+                  `).join("")}
+                </div>
+              </details>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (state.modal === "detourTargets" && state.activePlan && state.detourFromIdx != null) {
+        const ver = DB[state.activePlan.vid];
+        const fromMon = ver.mons[state.detourFromIdx];
+        const reach = getReachableTargets(ver.id, fromMon.idx);
+        root.innerHTML = `
+          <div class="modal-bg" onclick="state.modal=null; render();">
+            <div class="modal-sheet" onclick="event.stopPropagation()">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                  ${spriteEl(fromMon, 38)}
+                  <div style="min-width:0;">
+                    <strong style="font-size:14px;">由「${esc(fromMon.name)}」仲可以繼續養邊隻？</strong>
+                    <div class="muted" style="font-size:12px;">去唔到原目標，揀一隻新目標即刻無縫接駁落去養！</div>
+                  </div>
+                </div>
+                <button class="btn btn-sec btn-sm" onclick="state.modal=null; render();">✕</button>
+              </div>
+              ${reach.length ? `
+                <div class="grid-mons">
+                  ${reach.map(({ mon: m, best }) => {
+                    const cls = best.miss > 0 ? "st-err" : best.needsUnlock ? "st-warn" : best.jog > 0 ? "st-info" : "st-ok";
+                    const lbl = best.miss > 0 ? "需跨版" : best.needsUnlock ? "需解鎖" : best.jog > 0 ? "合體" : `直達(${best.steps.length}步)`;
+                    return `
+                      <button class="mon-tile" onclick="pickDetourTarget(${m.idx})">
+                        ${spriteEl(m, 44)}
+                        <div style="font-size:12px;font-weight:700;width:100%;" class="truncate">${esc(m.name)}</div>
+                        <span class="pill ${cls}" style="padding:1px 5px;">${lbl}</span>
+                      </button>
+                    `;
+                  }).join("")}
+                </div>
+              ` : `
+                <div class="subtle" style="padding:14px;text-align:center;font-size:12px;">
+                  「${esc(fromMon.name)}」已經係最終階段，冇得再進化。你可以按下面揀新目標重養一隻蛋！
+                  <div style="margin-top:8px;"><button class="btn btn-primary btn-sm" onclick="state.modal=null; state.view='picker'; render();">揀新目標</button></div>
+                </div>
+              `}
+            </div>
+          </div>
+        `;
+        return;
+      }
 
       if (state.modal === "tips") {
         root.innerHTML = `
@@ -1410,13 +1651,20 @@
                 <strong style="font-size:15px;">🔀 切換進化路線（${routes.length} 條）</strong>
                 <button class="btn btn-sec btn-sm" onclick="state.modal=null; render();">✕</button>
               </div>
-              ${routes.map((r, idx) => `
-                <button onclick="state.activePlan.routeIdx=${idx}; state.activePlan.activeStep=0; state.activePlan.trackers={}; state.modal=null; persist(); render();"
-                  class="card" style="padding:10px;text-align:left;cursor:pointer;border-color:${idx === (state.activePlan.routeIdx || 0) ? "var(--primary)" : "var(--border)"};display:flex;flex-direction:column;gap:6px;">
-                  <div style="font-weight:700;font-size:13px;">${idx === 0 ? "🏆 " : ""}路線 ${idx + 1} · ${r.tag}</div>
-                  <div class="h-scroll">${[r.steps[0].fromIdx, ...r.steps.map(s => s.toIdx)].map((mi, j) => `${j ? "›" : ""}${spriteEl(ver.mons[mi], 26)}`).join("")}</div>
-                </button>
-              `).join("")}
+              ${routes.map((r, idx) => {
+                const chain = [r.steps[0].fromIdx, ...r.steps.map(s => s.toIdx)];
+                const namesTxt = chain.map(mi => ver.mons[mi].name).join(" › ");
+                return `
+                  <button onclick="state.activePlan.routeIdx=${idx}; state.activePlan.activeStep=0; state.activePlan.trackers={}; state.modal=null; persist(); render();"
+                    class="card" style="padding:10px;text-align:left;cursor:pointer;border-color:${idx === (state.activePlan.routeIdx || 0) ? "var(--primary)" : "var(--border)"};display:flex;flex-direction:column;gap:6px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                      <strong style="font-size:13px;">${idx === 0 ? "🏆 " : ""}${r.usesUnlockEdge ? "🔓 " : ""}路線 ${idx + 1} · ${r.tag}</strong>
+                    </div>
+                    <div class="h-scroll">${chain.map((mi, j) => `${j ? "›" : ""}${spriteEl(ver.mons[mi], 26)}`).join("")}</div>
+                    <div class="muted" style="font-size:12px;">${esc(namesTxt)}</div>
+                  </button>
+                `;
+              }).join("")}
             </div>
           </div>
         `;
